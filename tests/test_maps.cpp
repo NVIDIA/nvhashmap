@@ -21,6 +21,7 @@
 #include <nvhashmap/map.hpp>
 #include <numeric>
 #include <nvhashmap/cache.hpp>
+#include <random>
 #include <set>
 
 using namespace nvhm;
@@ -606,6 +607,40 @@ void test_erase_auto_scrub() {
 }
 
 template <typename Key, typename Kernel>
+void test_scrub() {
+  using set_t = set<Key, flags_t::none, Kernel>;
+  using conf_t = typename set_t::conf_type;
+  using key_t = typename set_t::key_type;
+
+  constexpr int_t num_keys{180};
+  key_t keys[num_keys];
+  make_key_sequence<key_t>(1337, keys);
+  bool present[num_keys]{};
+
+  set_t set(conf_t{}.set_capacity(128));
+  std::mt19937 rng{63};
+
+  // Randomly insert and erase keys. Scrubbing must neither lose nor resurrect any of them.
+  for (int_t i{}; i < 250; ++i) {
+    for (int_t j{}; j < 3; ++j) {
+      const auto k{rng() % num_keys};
+      if (present[k]) {
+        EXPECT_TRUE(set.erase(keys[k]));
+      } else {
+        set.insert(keys[k]);
+      }
+      present[k] = !present[k];
+    }
+    set.scrub();
+
+    EXPECT_EQ(set.size(), std::count(std::begin(present), std::end(present), true));
+    for (int_t k{}; k < num_keys; ++k) {
+      ASSERT_EQ(set.contains(keys[k]), present[k]) << "i = " << i << ", k = " << k;
+    }
+  }
+}
+
+template <typename Key, typename Kernel>
 void test_erase_auto_reclaim() {
   using set_t = set<Key, flags_t::none, Kernel>;
   using conf_t = typename set_t::conf_type;
@@ -966,6 +1001,7 @@ void test_mulitmap_erase() {
   TEST(test_erase, _X_##_##_Y_) { test_erase<_Y_, _X_>(); }\
   TEST(test_erase_auto_shrink, _X_##_##_Y_) { test_erase_auto_shrink<_Y_, _X_>(); }\
   TEST(test_erase_auto_scrub, _X_##_##_Y_) { test_erase_auto_scrub<_Y_, _X_>(); }\
+  TEST(test_scrub, _X_##_##_Y_) { test_scrub<_Y_, _X_>(); }\
   TEST(test_erase_auto_reclaim, _X_##_##_Y_) { test_erase_auto_reclaim<_Y_, _X_>(); }\
   TEST(test_no_mulitmap_insert, _X_##_##_Y_) { test_no_mulitmap_insert<_Y_, _X_>(); }\
   TEST(test_mulitmap_insert, _X_##_##_Y_) { test_mulitmap_insert<_Y_, _X_>(); }\
