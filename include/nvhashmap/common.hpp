@@ -110,6 +110,15 @@ constexpr uint_t to_uint(int_t x) noexcept { return static_cast<uint_t>(x); }
 #endif
 #define NVHM_UNLIKELY_(_expr_) __builtin_expect((_expr_), 0)
 
+#ifdef NVHM_ENSURE_
+#error NVHM_ENSURE_ was defined elsewhere. Something is wrong.
+#endif
+#define NVHM_ENSURE_(_expr_)                \
+   do {                                     \
+    NVHM_ASSERT_((_expr_));                 \
+    if (!(_expr_)) __builtin_unreachable(); \
+  } while (false)
+
 #ifdef NVHM_MAKE_NOT_INSTANTIABLE_
 #error NVHM_MAKE_NOT_INSTANTIABLE_ was defined elsewhere. Something is wrong.
 #endif

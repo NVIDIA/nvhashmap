@@ -465,6 +465,7 @@ class map : public swiss_map_base<
       // Is the key present in this bucket?
       for (auto m{kernel_type::mask(k, s)}; mask_type::has_next(m); m = mask_type::step(m)) {
         const raw_pos_t pos{mask_type::next(m, off)};
+        NVHM_ENSURE_(pos >= 0);
         if (NVHM_UNLIKELY_(keys[pos] != key)) continue;
 
         return {pos, std::move(seq)};
