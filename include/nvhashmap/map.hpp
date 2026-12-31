@@ -663,88 +663,53 @@ class map : public swiss_map_base<
       state_t* const __restrict states{states_.get()};
 
       probe_seq_type seq{hash_to_pos<kernel_size>(hash)};
-      if (num_tombstone_) {
-        // We have tombstones. And we want to consume them if possible.
-        raw_pos_t ins_pos{npos};
+      raw_pos_t ins_pos{npos};
+      for (; seq.has_next(); seq += kernel_size) {
+        NVHM_ASSERT_(seq.psl() < end, "Table is full. Should not happen! (psl = ", seq.psl(), ", end = ", end, ')');
 
-        for (; seq.has_next(); seq += kernel_size) {
-          NVHM_ASSERT_(seq.psl() < end, "Table is full. Should not happen! (psl = ", seq.psl(), ", end = ", end, ')');
+        const raw_pos_t off{align_pos(seq.next(), bucket_mask)};
+        const auto k{kernel_type::load(&states[off])};
 
-          const raw_pos_t off{align_pos(seq.next(), bucket_mask)};
-          const auto k{kernel_type::load(&states[off])};
+        if constexpr (!test_flags(flags, flags_t::duplicates)) {
+          // Is the key present in this bucket?
+          for (auto m{kernel_type::mask(k, s)}; mask_type::has_next(m); m = mask_type::step(m)) {
+            const raw_pos_t pos{mask_type::next(m, off)};
+            if (NVHM_LIKELY_(keys[pos] != key)) continue;
 
-          if constexpr (!test_flags(flags, flags_t::duplicates)) {
-            // Is the key present in this bucket?
-            for (auto m{kernel_type::mask(k, s)}; mask_type::has_next(m); m = mask_type::step(m)) {
-              const raw_pos_t pos{mask_type::next(m, off)};
-              if (NVHM_LIKELY_(keys[pos] != key)) continue;
-
-              return {pos, insert_op_t::found, std::move(seq)};
-            }
+            return {pos, insert_op_t::found, std::move(seq)};
           }
+        }
 
-          int_t state_is_empty{};
-          if (ins_pos == npos) {
-            // Remember first tombstone we encounter.
-            auto m{kernel_type::mask_tombstone(k)};
+        const bool reuse{ins_pos != npos};
+
+        auto m{kernel_type::mask_empty(k)};
+        if (NVHM_UNLIKELY_(!mask_type::has_next(m))) {
+          // The probe sequence continues. Remember the first tombstone on the way.
+          if (!reuse) {
+            m = kernel_type::mask_tombstone(k);
             if (mask_type::has_next(m)) {
               ins_pos = mask_type::next(m, off);
-              NVHM_ASSERT_(!kernel_type::has_empty(k), "Table corrupted!");
-              continue;
             }
-
-            // Empty slot marks the end of a probe sequence. This `ins_pos` is the best ideal position.
-            m = kernel_type::mask_not_hash(k);
-            if (NVHM_UNLIKELY_(!mask_type::has_next(m))) continue;
-
-            ins_pos = mask_type::next(m, off);
-            state_is_empty = 1;
-          } else {
-            // Empty slot marks the end of the probe sequence.
-            auto m{kernel_type::mask_empty(k)};
-            if (NVHM_UNLIKELY_(!mask_type::has_next(m))) continue;
           }
-
-          keys[ins_pos] = std::forward<K>(key);
-          states[ins_pos] = s;
-
-          // We do this after key to avoid having an inconsistent state if the key's constructor throws.
-          num_empty_ -= state_is_empty;
-          num_tombstone_ -= 1 - state_is_empty;
-          NVHM_ASSERT_(check_integrity_());
-          return {ins_pos, insert_op_t::insert, std::move(seq)};
+          continue;
         }
-      } else {
-        // We have ensured that there are no tombstones. So, we can insert into the first available slot.
-        for (; seq.has_next(); seq += kernel_size) {
-          NVHM_ASSERT_(seq.psl() < end, "Table is full. Should not happen! (psl = ", seq.psl(), ", end = ", end, ')');
 
-          const raw_pos_t off{align_pos(seq.next(), bucket_mask)};
-          const auto k{kernel_type::load(&states[off])};
+        // An empty slot marks the end of a probe sequence. Prefer a tombstone, if there was one.
+        if (NVHM_LIKELY_(!reuse)) {
+          ins_pos = mask_type::next(m, off);
+        }
 
-          if constexpr (!test_flags(flags, flags_t::duplicates)) {
-            // Is the key present in this bucket?
-            for (auto m{kernel_type::mask(k, s)}; mask_type::has_next(m); m = mask_type::step(m)) {
-              const raw_pos_t pos{mask_type::next(m, off)};
-              if (NVHM_LIKELY_(keys[pos] != key)) continue;
+        keys[ins_pos] = std::forward<K>(key);
+        states[ins_pos] = s;
 
-              return {pos, insert_op_t::found, std::move(seq)};
-            }
-          }
-
-          // Any non-hash must be an empty slot.
-          auto m{kernel_type::mask_not_hash(k)};
-          if (NVHM_UNLIKELY_(!mask_type::has_next(m))) continue;
-
-          raw_pos_t pos{mask_type::next(m, off)};
-
-          keys[pos] = std::forward<K>(key);
-          states[pos] = s;
-
+        // We do this after key to avoid having an inconsistent state if the key's constructor throws.
+        if (NVHM_UNLIKELY_(reuse)) {
+          --num_tombstone_;
+        } else {
           --num_empty_;
-          NVHM_ASSERT_(check_integrity_());
-          return {pos, insert_op_t::insert, std::move(seq)};
         }
+        NVHM_ASSERT_(check_integrity_());
+        return {ins_pos, insert_op_t::insert, std::move(seq)};
       }
 
       // Probe sequence limit reached. Increase table size and try again.
