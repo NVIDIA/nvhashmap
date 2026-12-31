@@ -1429,9 +1429,9 @@ class raw_map_base : public container<Self> {
 
  protected:
   conf_type conf_;
-  bitmask_t bucket_mask_;
   unique_ptr_t<value_type[], allocator_type> values_;
   unique_ptr_t<std::byte[], allocator_type> blobs_;
+  bitmask_t bucket_mask_;
 
   constexpr raw_pos_t alloc_(raw_pos_t end) {
     NVHM_ASSERT_(has_single_bit(end) && end >= conf_.min_capacity(), "new_capacity = ", end, ", min_capacity = ", conf_.min_capacity());

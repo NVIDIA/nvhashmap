@@ -131,8 +131,8 @@ class map : public swiss_map_base<
   using base_type::values_;
   using base_type::blobs_;
   using base_type::keys_;
-  int_t grow_threshold_;
   unique_ptr_t<state_t[], allocator_type> states_;
+  int_t grow_threshold_;
   int_t num_empty_;
   int_t num_tombstone_;
 
