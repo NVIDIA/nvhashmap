@@ -830,6 +830,12 @@ class map : public swiss_map_base<
       key_type* const __restrict new_keys{keys_.get()};
       state_t* const __restrict new_states{states_.get()};
 
+      // Buckets are filled front to back. Counting is cheaper than searching for a free slot.
+      using count_t = std::conditional_t<kernel_size <= std::numeric_limits<int8_t>::max(), int8_t, int16_t>;
+      const auto counts_ptr{make_unique<count_t, allocator_type>(end / kernel_size)};
+      count_t* const __restrict counts{counts_ptr.get()};
+      std::fill_n(counts, end / kernel_size, count_t{});
+
       // Re-insert all KV-pairs, taking some shortcuts because no collisions are possible.
       for (raw_pos_t old_off{}; old_off < old_end; old_off += kernel_size) {
         const auto k_old{kernel_type::load(&old_states[old_off])};
@@ -844,10 +850,11 @@ class map : public swiss_map_base<
 
             // TODO: Shouldn't there only be two offsets possible. Can't we exploit that?
             const raw_pos_t new_off{align_pos(seq.next(), bucket_mask)};
-            const auto k_new{kernel_type::load(&new_states[new_off])};
+            count_t& __restrict count{counts[new_off / kernel_size]};
 
-            for (auto m_new{kernel_type::mask_not_hash(k_new)}; NVHM_LIKELY_(mask_type::has_next(m_new)); m_new = mask_type::step(m_new)) {
-              const raw_pos_t new_pos{mask_type::next(m_new, new_off)};
+            if (NVHM_LIKELY_(count < kernel_size)) {
+              const raw_pos_t new_pos{new_off + count};
+              ++count;
 
               new_states[new_pos] = hash_to_state(hash);
               if constexpr (probe_seq_type::is_bounded) {
