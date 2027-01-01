@@ -472,6 +472,7 @@ struct sve_mask final : public mask {
     return !svptest_any(n, n);
   }
 
+  // Do not test with `full()` here. GCC would emit the preceding comparison twice.
   inline static bool has_next(repr_type m) noexcept { return svptest_any(m, m); }
   inline static int_t count(repr_type m) noexcept {
     // Both, svptrue_b8() will be eliminated on both Clang and GCC in actual loops
