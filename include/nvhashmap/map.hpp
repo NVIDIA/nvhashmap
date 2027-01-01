@@ -285,6 +285,7 @@ class map : public swiss_map_base<
 
     auto [off, idx]{splice_pos<kernel_size>(pos)};
     NVHM_ASSERT_(seq.has_next() && align_pos(seq.next(), bucket_mask) == off);
+    off = align_pos(seq.next(), bucket_mask);  // Same value, but does not depend on the previous search.
     NVHM_ASSERT_(seq.psl() < end, "Table is full. Should not happen! (psl = ", seq.psl(), ", capacity = ", end, ')');
 
     // if (idx >= kernel_size - 1) {
@@ -499,6 +500,7 @@ class map : public swiss_map_base<
 
     auto [off, idx]{splice_pos<kernel_size>(pos)};
     NVHM_ASSERT_(seq.has_next() && align_pos(seq.next(), bucket_mask) == off);
+    off = align_pos(seq.next(), bucket_mask);  // Same value, but does not depend on the previous search.
     NVHM_ASSERT_(seq.psl() < end, "Table is full. Should not happen! (psl = ", seq.psl(), ", capacity = ", end, ')');
 
     //if (idx >= kernel_size - 1) {
