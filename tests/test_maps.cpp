@@ -203,6 +203,42 @@ void test_insert() {
   }
 }
 
+template <typename Key, typename Kernel, typename ProbeSeq>
+void test_insert_at_limit() {
+  using set_t = set<Key, flags_t::none, Kernel, ProbeSeq>;
+  using conf_t = typename set_t::conf_type;
+  using key_t = typename set_t::key_type;
+
+  constexpr int_t num_keys{1000};
+  key_t keys[num_keys];
+  make_key_sequence<key_t>(1337, keys);
+
+  set_t set(conf_t{}.set_capacity(0));
+  int_t n{};
+  while (!set.is_full()) {
+    ASSERT_LT(n, num_keys);
+    set.insert(keys[n++]);
+  }
+
+  // Existing keys do not need an empty slot. Hence, they must not grow the set.
+  const int_t capacity{set.capacity()};
+  for (int_t i{}; i < n; ++i) {
+    EXPECT_EQ(set.insert(keys[i]).second, insert_op_t::found);
+  }
+  EXPECT_EQ(set.capacity(), capacity);
+  EXPECT_EQ(set.size(), n);
+
+  // New keys do.
+  EXPECT_EQ(set.insert(keys[n++]).second, insert_op_t::insert);
+  EXPECT_GT(set.capacity(), capacity);
+
+  EXPECT_EQ(set.insert_range(std::begin(keys) + n, std::end(keys)), num_keys - n);
+  EXPECT_EQ(set.size(), num_keys);
+  for (const key_t& key : keys) {
+    EXPECT_TRUE(set.contains(key));
+  }
+}
+
 template <typename Key, typename Kernel>
 void test_iterators() {
   using set_t = set<Key, flags_t::none, Kernel>;
@@ -994,6 +1030,8 @@ void test_mulitmap_erase() {
   TEST(test_set_conf, _X_##_##_Y_) { test_conf<_Y_, _X_>(); }\
   TEST(test_init, _X_##_##_Y_) { test_init<_Y_, _X_>(); }\
   TEST(test_insert, _X_##_##_Y_) { test_insert<_Y_, _X_>(); }\
+  TEST(test_insert_at_limit, _X_##_##_Y_) { test_insert_at_limit<_Y_, _X_, default_seq_t>(); }\
+  TEST(test_insert_at_limit_bounded, _X_##_##_Y_) { test_insert_at_limit<_Y_, _X_, quadratic_seq<cache_line_size, 2 * cache_line_size>>(); }\
   TEST(test_set_iterators, _X_##_##_Y_) { test_iterators<_Y_, _X_>(); }\
   TEST(test_map_iterators, _X_##_##_Y_) { test_map_iterators<_Y_, _X_>(); }\
   TEST(test_set_copy_move_compare, _X_##_##_Y_) { test_copy_move_compare<_Y_, _X_>(); }\

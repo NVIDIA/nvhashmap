@@ -649,17 +649,16 @@ class map : public swiss_map_base<
     }
     NVHM_ASSERT_(key_to_hash(key) == hash, "Supplied key and hash do not match!");
 
-    raw_pos_t end{capacity()};
     const state_t s{hash_to_state(hash)};
     while (true) {
-      const bitmask_t bucket_mask{make_aligned_mask<kernel_size>(end)};
+      const bitmask_t bucket_mask{bucket_mask_};
       key_type* const __restrict keys{keys_.get()};
       state_t* const __restrict states{states_.get()};
 
       probe_seq_type seq{hash_to_pos<kernel_size>(hash)};
       raw_pos_t ins_pos{npos};
       for (; seq.has_next(); seq += kernel_size) {
-        NVHM_ASSERT_(seq.psl() < end, "Table is full. Should not happen! (psl = ", seq.psl(), ", end = ", end, ')');
+        NVHM_ASSERT_(seq.psl() < capacity(), "Table is full. Should not happen! (psl = ", seq.psl(), ", capacity = ", capacity(), ')');
 
         const raw_pos_t off{align_pos(seq.next(), bucket_mask)};
         const auto k{kernel_type::load(&states[off])};
@@ -709,7 +708,7 @@ class map : public swiss_map_base<
       }
 
       // Not enough reserve space left, or probe sequence limit reached. Increase table size and try again.
-      end = resize_("Insert Grow", end << 1);
+      resize_("Insert Grow", capacity() << 1);
     }
   }
 
