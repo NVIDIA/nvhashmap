@@ -649,13 +649,7 @@ class map : public swiss_map_base<
     }
     NVHM_ASSERT_(key_to_hash(key) == hash, "Supplied key and hash do not match!");
 
-    // Preemptively grow table if there is not enough reserve space left.
     raw_pos_t end{capacity()};
-    if (NVHM_UNLIKELY_(is_full_())) {
-      end = resize_("Preemptive Grow", end << 1);
-      NVHM_ASSERT_(!is_full_());
-    }
-
     const state_t s{hash_to_state(hash)};
     while (true) {
       const bitmask_t bucket_mask{make_aligned_mask<kernel_size>(end)};
@@ -696,6 +690,8 @@ class map : public swiss_map_base<
 
         // An empty slot marks the end of a probe sequence. Prefer a tombstone, if there was one.
         if (NVHM_LIKELY_(!reuse)) {
+          // Preemptively grow table if there is not enough reserve space left.
+          if (NVHM_UNLIKELY_(is_full_())) break;
           ins_pos = mask_type::next(m, off);
         }
 
@@ -712,12 +708,8 @@ class map : public swiss_map_base<
         return {ins_pos, insert_op_t::insert, std::move(seq)};
       }
 
-      // Probe sequence limit reached. Increase table size and try again.
-      if constexpr (probe_seq_type::is_bounded) {
-        end = resize_("Insert Error", end << 1);
-      } else {
-        NVHM_ASSERT_(false, "Insert error! This should not happen!");
-      }
+      // Not enough reserve space left, or probe sequence limit reached. Increase table size and try again.
+      end = resize_("Insert Grow", end << 1);
     }
   }
 
