@@ -757,6 +757,37 @@ void test_mulitmap_insert() {
 }
 
 template <typename Key, typename Kernel>
+void test_mulitmap_insert_reclaim() {
+  using set_t = set<Key, flags_t::duplicates, Kernel>;
+  using conf_t = typename set_t::conf_type;
+  using key_t = typename set_t::key_type;
+
+  key_t keys[1];
+  make_key_sequence<key_t>(1337, keys);
+  const key_t& key{keys[0]};
+
+  // Fill the first two buckets of the probe sequence, such that erasing the first copy leaves a tombstone.
+  constexpr int_t num_copies{2 * set_t::kernel_size + 1};
+  set_t set(conf_t{}.set_capacity(8 * set_t::kernel_size));
+  for (int_t i{}; i < num_copies; ++i) {
+    set.insert(key);
+  }
+  EXPECT_TRUE(set.erase(key));
+  EXPECT_EQ(set.num_tombstone_slots(), 1);
+
+  // The returned position and probe sequence must match, so that we can find all other copies from there.
+  auto [pos, op, seq]{set.insert_ex(key)};
+  EXPECT_EQ(op, insert_op_t::insert);
+  EXPECT_EQ(set.num_tombstone_slots(), 0);
+
+  int_t n{};
+  for (; pos != npos; ++n) {
+    std::tie(pos, seq) = set.update_next(std::move(pos), seq, key);
+  }
+  EXPECT_EQ(n, num_copies);
+}
+
+template <typename Key, typename Kernel>
 void test_mulitmap_find() {
   using map_t = map<Key, double, flags_t::blobs | flags_t::duplicates, Kernel>;
   using conf_t = typename map_t::conf_type;
@@ -1043,6 +1074,7 @@ void test_mulitmap_erase() {
   TEST(test_erase_auto_reclaim, _X_##_##_Y_) { test_erase_auto_reclaim<_Y_, _X_>(); }\
   TEST(test_no_mulitmap_insert, _X_##_##_Y_) { test_no_mulitmap_insert<_Y_, _X_>(); }\
   TEST(test_mulitmap_insert, _X_##_##_Y_) { test_mulitmap_insert<_Y_, _X_>(); }\
+  TEST(test_mulitmap_insert_reclaim, _X_##_##_Y_) { test_mulitmap_insert_reclaim<_Y_, _X_>(); }\
   TEST(test_mulitmap_find, _X_##_##_Y_) { test_mulitmap_find<_Y_, _X_>(); }\
   TEST(test_mulitmap_erase, _X_##_##_Y_) { test_mulitmap_erase<_Y_, _X_>(); }
 

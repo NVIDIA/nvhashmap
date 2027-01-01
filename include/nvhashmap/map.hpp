@@ -657,6 +657,7 @@ class map : public swiss_map_base<
 
       probe_seq_type seq{hash_to_pos<kernel_size>(hash)};
       raw_pos_t ins_pos{npos};
+      probe_seq_type ins_seq{seq};
       for (; seq.has_next(); seq += kernel_size) {
         NVHM_ASSERT_(seq.psl() < capacity(), "Table is full. Should not happen! (psl = ", seq.psl(), ", capacity = ", capacity(), ')');
 
@@ -682,6 +683,7 @@ class map : public swiss_map_base<
             m = kernel_type::mask_tombstone(k);
             if (mask_type::has_next(m)) {
               ins_pos = mask_type::next(m, off);
+              ins_seq = seq;
             }
           }
           continue;
@@ -704,6 +706,13 @@ class map : public swiss_map_base<
           --num_empty_;
         }
         NVHM_ASSERT_(check_integrity_());
+
+        // `find_next`, etc. continue from here. Hence, the probe sequence must match `ins_pos`.
+        if constexpr (test_flags(flags, flags_t::duplicates)) {
+          if (reuse) {
+            seq = std::move(ins_seq);
+          }
+        }
         return {ins_pos, insert_op_t::insert, std::move(seq)};
       }
 
