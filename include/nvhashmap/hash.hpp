@@ -93,79 +93,8 @@ constexpr shard_idx_t hash_to_shard_idx(hash_t h) noexcept {
   return static_cast<int_t>(h);
 }
 
-template <typename T>
-inline hash_t load_hash_bits(const char* ptr) noexcept {
-  T x;
-  std::memcpy(&x, ptr, sizeof(T));
-  return x;
-}
-
-/**
- * Multiply both values, and fold the upper half of the product into the lower half.
- */
-constexpr hash_t mul_fold(hash_t a, hash_t b) noexcept {
-  const __uint128_t h128{static_cast<__uint128_t>(a) * b};
-  return low_bits(h128) ^ high_bits(h128);
-}
-
-/**
- * Hashes strings faster than most implementations of `std::hash`, and independent of the standard library.
- *
- * This is `wyhash` (final version 4) by Wang Yi, with a seed of 0 and the default secret:
- * https://github.com/wangyi-fudan/wyhash
- */
-inline hash_t string_to_hash(const char* ptr, const std::size_t size) noexcept {
-  constexpr hash_t s0{UINT64_C(0x2d35'8dcc'aa6c'78a5)};
-  constexpr hash_t s1{UINT64_C(0x8bb8'4b93'962e'acc9)};
-  constexpr hash_t s2{UINT64_C(0x4b33'a62e'd433'd4a3)};
-  constexpr hash_t s3{UINT64_C(0x4d5a'2da5'1de1'aa47)};
-
-  hash_t h{mul_fold(s0, s1)};
-  hash_t a{};
-  hash_t b{};
-  if (size <= 16) {
-    // Overlapping reads cover all characters, without branching on the exact size.
-    const char* const end{ptr + size};
-    if (size >= 4) {
-      const std::size_t n{(size >> 3) << 2};
-      a = (load_hash_bits<uint32_t>(ptr) << 32) | load_hash_bits<uint32_t>(ptr + n);
-      b = (load_hash_bits<uint32_t>(end - 4) << 32) | load_hash_bits<uint32_t>(end - 4 - n);
-    } else if (size > 0) {
-      a = (load_hash_bits<uint8_t>(ptr) << 16) | (load_hash_bits<uint8_t>(ptr + (size >> 1)) << 8) | load_hash_bits<uint8_t>(end - 1);
-    }
-  } else {
-    std::size_t n{size};
-    if (n >= 48) {
-      // Three independent lanes, such that the CPU can work on them in parallel.
-      hash_t h1{h};
-      hash_t h2{h};
-      for (; n >= 48; n -= 48, ptr += 48) {
-        h = mul_fold(load_hash_bits<uint64_t>(ptr) ^ s1, load_hash_bits<uint64_t>(ptr + 8) ^ h);
-        h1 = mul_fold(load_hash_bits<uint64_t>(ptr + 16) ^ s2, load_hash_bits<uint64_t>(ptr + 24) ^ h1);
-        h2 = mul_fold(load_hash_bits<uint64_t>(ptr + 32) ^ s3, load_hash_bits<uint64_t>(ptr + 40) ^ h2);
-      }
-      h ^= h1 ^ h2;
-    }
-    for (; n > 16; n -= 16, ptr += 16) {
-      h = mul_fold(load_hash_bits<uint64_t>(ptr) ^ s1, load_hash_bits<uint64_t>(ptr + 8) ^ h);
-    }
-
-    // The last 16 characters may overlap with the ones before.
-    a = load_hash_bits<uint64_t>(ptr + n - 16);
-    b = load_hash_bits<uint64_t>(ptr + n - 8);
-  }
-
-  const __uint128_t h128{static_cast<__uint128_t>(a ^ s1) * (b ^ h)};
-  return mul_fold(low_bits(h128) ^ s0 ^ size, high_bits(h128) ^ s1);
-}
-
 template <typename Key>
 constexpr hash_t key_to_hash(const Key& key) noexcept {
-  // Only replace `std::hash`, such that custom hashers still work.
-  if constexpr (std::is_same_v<Key, std::string> && std::is_same_v<remove_cvref_t<decltype(hasher<Key>)>, std::hash<Key>>) {
-    return string_to_hash(key.data(), key.size());
-  }
-
   hash_t h{hasher<Key>(key)};
   if constexpr (hash_mixer == hash_mixer_t::marsaglia) {
     // Mix bits by running them through a single-step Marsaglia-style multiply-with-carry generator.
@@ -180,6 +109,81 @@ constexpr hash_t key_to_hash(const Key& key) noexcept {
   }
 
   return h;
+}
+
+template <typename T>
+inline hash_t load_bits(const char* __restrict p) noexcept {
+  T x;
+  std::memcpy(&x, p, sizeof(T));
+  return x;
+}
+
+/**
+ * Multiply both values, and fold the upper half of the product into the lower half.
+ */
+constexpr hash_t mul_fold(hash_t a, hash_t b) noexcept {
+  const __uint128_t h128{static_cast<__uint128_t>(a) * b};
+  return low_bits(h128) ^ high_bits(h128);
+}
+
+/**
+ * Hashes memory blocks faster than most implementations of `std::hash`.
+ *
+ * This is `wyhash` (final version 4) by Wang Yi, with a seed of 0 and the default secret:
+ * https://github.com/wangyi-fudan/wyhash
+ */
+inline hash_t blob_to_hash(const char* __restrict p, const int_t size) noexcept {
+  constexpr hash_t s0{UINT64_C(0x2d35'8dcc'aa6c'78a5)};
+  constexpr hash_t s1{UINT64_C(0x8bb8'4b93'962e'acc9)};
+  constexpr hash_t s2{UINT64_C(0x4b33'a62e'd433'd4a3)};
+  constexpr hash_t s3{UINT64_C(0x4d5a'2da5'1de1'aa47)};
+
+  hash_t h0{mul_fold(s0, s1)}, a, b;
+
+  if (size <= 16) {
+    if (size >= 4) {
+      const int_t n{(size >> 3) << 2};
+      a = (load_bits<uint32_t>(&p[0       ]) << 32) | load_bits<uint32_t>(&p[n           ]);
+      b = (load_bits<uint32_t>(&p[size - 4]) << 32) | load_bits<uint32_t>(&p[size - 4 - n]);
+    } else if (size > 0) {
+      a = (load_bits<uint8_t>(&p[0]) << 16) | (load_bits<uint8_t>(&p[size >> 1]) << 8) | load_bits<uint8_t>(&p[size - 1]);
+      b = {};
+    } else {
+      a = {};
+      b = {};
+    }
+  } else {
+    int_t n{size};
+    if (n >= 48) {
+      // Three independent lanes, such that the CPU can work on them in parallel.
+      hash_t h1{h0}, h2{h0};
+      for (; n >= 48; n -= 48, p += 48) {
+        h0 = mul_fold(load_bits<uint64_t>(&p[ 0]) ^ s1, load_bits<uint64_t>(&p[ 8]) ^ h0);
+        h1 = mul_fold(load_bits<uint64_t>(&p[16]) ^ s2, load_bits<uint64_t>(&p[24]) ^ h1);
+        h2 = mul_fold(load_bits<uint64_t>(&p[32]) ^ s3, load_bits<uint64_t>(&p[40]) ^ h2);
+      }
+      h0 ^= h1 ^ h2;
+    }
+    for (; n > 16; n -= 16, p += 16) {
+      h0 = mul_fold(load_bits<uint64_t>(&p[0]) ^ s1, load_bits<uint64_t>(&p[8]) ^ h0);
+    }
+
+    a = load_bits<uint64_t>(&p[n - 16]);
+    b = load_bits<uint64_t>(&p[n -  8]);
+  }
+
+  const __uint128_t h128{static_cast<__uint128_t>(a ^ s1) * (b ^ h0)};
+  return mul_fold(low_bits(h128) ^ s0 ^ static_cast<hash_t>(size), high_bits(h128) ^ s1);
+}
+
+template <>
+inline hash_t key_to_hash<std::string>(const std::string& key) noexcept {
+  return blob_to_hash(key.data(), static_cast<int_t>(key.size()));
+}
+
+template <>
+inline hash_t key_to_hash<std::string_view>(const std::string_view& key) noexcept {
+  return blob_to_hash(key.data(), static_cast<int_t>(key.size()));
 }
 
 template <typename Key>

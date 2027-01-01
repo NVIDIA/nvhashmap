@@ -21,6 +21,7 @@
 #include <cstring>
 #include <set>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -147,6 +148,28 @@ TEST(test_string_hash, same_character) {
     }
   }
   EXPECT_TRUE(hashes.insert(key_to_hash(std::string{})).second);
+}
+
+TEST(test_string_hash, short_strings) {
+  // Includes all characters >= 0x80, which are negative on platforms where `char` is signed (e.g., x86).
+  std::set<hash_t> hashes;
+  for (int_t i{}; i < 256; ++i) {
+    std::string key(1, static_cast<char>(i));
+    EXPECT_TRUE(hashes.insert(key_to_hash(key)).second) << "i = " << i;
+    for (int_t j{}; j < 256; ++j) {
+      key = {static_cast<char>(i), static_cast<char>(j)};
+      EXPECT_TRUE(hashes.insert(key_to_hash(key)).second) << "i = " << i << ", j = " << j;
+      key = {static_cast<char>(i), static_cast<char>(j), static_cast<char>(i ^ 0xff)};
+      EXPECT_TRUE(hashes.insert(key_to_hash(key)).second) << "i = " << i << ", j = " << j;
+    }
+  }
+}
+
+TEST(test_string_hash, string_view) {
+  for (std::size_t size{}; size <= 100; ++size) {
+    const std::string key(size, '\xe4');
+    EXPECT_EQ(key_to_hash(std::string_view{key}), key_to_hash(key)) << "size = " << size;
+  }
 }
 
 TEST(test_string_hash, every_character_matters) {
