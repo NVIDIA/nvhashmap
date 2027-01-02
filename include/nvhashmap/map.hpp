@@ -503,15 +503,15 @@ class map : public swiss_map_base<
     off = align_pos(seq.next(), bucket_mask);  // Same value, but does not depend on the previous search.
     NVHM_ASSERT_(seq.psl() < end, "Table is full. Should not happen! (psl = ", seq.psl(), ", capacity = ", end, ')');
 
-    //if (idx >= kernel_size - 1) {
-    //  seq += kernel_size;
-    //  if (NVHM_UNLIKELY_(!seq.has_next())) {
-    //    return {npos, std::move(seq)};
-    //  }
-    //  NVHM_ASSERT_(seq.psl() < end, "Table is full. Should not happen! (psl = ", seq.psl(), ", capacity = ", end, ')');
-    //  off = align_pos(seq.next(), bucket_mask);
-    //  idx = -1;
-    //}
+    // if (idx >= kernel_size - 1) {
+    //   seq += kernel_size;
+    //   if (NVHM_UNLIKELY_(!seq.has_next())) {
+    //     return {npos, std::move(seq)};
+    //   }
+    //   NVHM_ASSERT_(seq.psl() < end, "Table is full. Should not happen! (psl = ", seq.psl(), ", capacity = ", end, ')');
+    //   off = align_pos(seq.next(), bucket_mask);
+    //   idx = -1;
+    // }
 
     auto k{kernel_type::load(&states[off])};
     auto m{kernel_type::mask(k, s)};

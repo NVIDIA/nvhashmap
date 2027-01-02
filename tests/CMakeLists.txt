@@ -35,6 +35,9 @@ add_subdirectory(compile)
 add_executable(test_basics test_basics.cpp)
 target_link_libraries(test_basics GTest::gtest_main)
 
+add_executable(test_caches test_caches.cpp)
+target_link_libraries(test_caches GTest::gtest_main)
+
 add_executable(test_hash test_hash.cpp)
 target_link_libraries(test_hash GTest::gtest_main)
 
