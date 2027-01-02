@@ -1272,6 +1272,17 @@ using avx512_kernel_t = avx512_kernel;
 
 namespace nvhm {
 
+// Pairwise reductions are cheaper than `vmaxvq_u8` / `vminvq_u8`.
+inline bool neon_any(uint8x16_t m) noexcept {
+  m = vpmaxq_u8(m, m);
+  return vgetq_lane_u64(vreinterpretq_u64_u8(m), 0) != 0;
+}
+
+inline bool neon_all(uint8x16_t m) noexcept {
+  m = vpminq_u8(m, m);
+  return ~vgetq_lane_u64(vreinterpretq_u64_u8(m), 0) == 0;
+}
+
 // empty: 0x80 == msb
 // tombstone: 0x81 == msb | lsb
 template <int_t Size>
@@ -1334,18 +1345,19 @@ struct neon_kernel<8> final : public kernel<-128, -127, false> {
   inline static state_t min(repr_type k) noexcept { return vminv_s8(k); }
   inline static state_t max(repr_type k) noexcept { return vmaxv_s8(k); }
 
-  inline static bool has_hash(repr_type k) noexcept { return is_hash(max(k)); }
-  inline static bool has_not_hash(repr_type k) noexcept { return is_not_hash(min(k)); }
+  inline static bool has_hash(repr_type k) noexcept { return mask_hash(k) != 0; }
+  inline static bool has_not_hash(repr_type k) noexcept { return mask_not_hash(k) != 0; }
 
   inline static bool has(repr_type k, state_t s) noexcept {
-    return vmaxv_u8(vceq_s8(k, vdup_n_s8(s))) != 0;
+    // Without `full_mask`, Clang replaces this by a slow horizontal reduction.
+    return (full_mask & collapse_(vceq_s8(k, vdup_n_s8(s)))) != 0;
   }
   inline static bool has_not(repr_type k, state_t s) noexcept {
-    return vminv_u8(vceq_s8(k, vdup_n_s8(s))) == 0;
+    return ~collapse_(vceq_s8(k, vdup_n_s8(s))) != 0;
   }
 
-  inline static bool has_empty(repr_type k) noexcept { return min(k) == empty; }
-  inline static bool has_not_empty(repr_type k) noexcept { return max(k) != empty; }
+  inline static bool has_empty(repr_type k) noexcept { return has(k, empty); }
+  inline static bool has_not_empty(repr_type k) noexcept { return has_not(k, empty); }
   inline static bool has_tombstone(repr_type k) noexcept { return has(k, tombstone); }
   inline static bool has_not_tombstone(repr_type k) noexcept { return has_not(k, tombstone); }
 
@@ -1372,8 +1384,8 @@ struct neon_kernel<8> final : public kernel<-128, -127, false> {
 
   inline static state_t at(repr_type k, int_t i) noexcept {
     NVHM_ASSERT_(i < size, "i = ", i, ", size = ", size);
-    k = vtbl1_s8(k, vdup_n_s8(static_cast<int8_t>(i)));
-    return vget_lane_s8(k, 0);
+    mask_repr_type m{collapse_(vreinterpret_u8_s8(k))};
+    return static_cast<state_t>(m >> (i * 8));
   }
 
   inline static lru_repr_type load_lru(const lru_t* ptr) noexcept {
@@ -1385,9 +1397,9 @@ struct neon_kernel<8> final : public kernel<-128, -127, false> {
   }
 
   inline static std::pair<lru_t, int_t> min_lru(lru_repr_type l) noexcept {
-    lru_t lru{vminv_u8(l)};
-    int_t idx{mask_type::next(mask_lru(l, lru))};
-    return {lru, idx};
+    uint8x8_t lru{min_lru_(l)};
+    mask_repr_type m{collapse_(vceq_u8(l, lru))};
+    return {vget_lane_u8(lru, 0), mask_type::next(m)};
   }
 
   inline static mask_repr_type mask_lru(lru_repr_type l, lru_t lru) noexcept {
@@ -1395,7 +1407,7 @@ struct neon_kernel<8> final : public kernel<-128, -127, false> {
   }
 
   inline static mask_repr_type mask_min_lru(lru_repr_type l) noexcept {
-    return full_mask & collapse_(vceq_u8(l, vdup_n_u8(vminv_u8(l))));
+    return full_mask & collapse_(vceq_u8(l, min_lru_(l)));
   }
 
   inline static mask_repr_type mask_lru_below(lru_repr_type l, lru_t t) noexcept {
@@ -1404,16 +1416,16 @@ struct neon_kernel<8> final : public kernel<-128, -127, false> {
 
   inline static lru_repr_type update_lru(lru_repr_type l, mask_repr_type n) noexcept {
     NVHM_ASSERT_(mask_type::has_next(n) && mask_type::next(n) < size, "n = ", render_mask<mask_type>(n));
-    n = mask_type::truncate(n);
-    uint8x8_t nx{expand_(n)};
+    uint8x8_t ix{vdup_n_u8(static_cast<uint8_t>(mask_type::next(n)))};
 
-    // Mask slots if they need rescaling.
-    uint64x1_t r{vreinterpret_u64_u8(vceq_u8(l, vdup_n_u8(max_lru)))};
-    r = vtst_u64(r, vreinterpret_u64_u8(nx));
+    // Broadcast the value at n and compare to max_lru, which yields -1 on match.
+    int8x8_t r{vreinterpret_s8_u8(vceq_u8(vtbl1_u8(l, ix), vdup_n_u8(max_lru)))};
 
     // Rescale and increment.
-    l = vshl_u8(l, vreinterpret_s8_u64(r));
-    l = vsub_u8(l, nx);
+    l = vshl_u8(l, r);
+
+    uint8x8_t lanes{0, 1, 2, 3, 4, 5, 6, 7};
+    l = vsub_u8(l, vceq_u8(lanes, ix));
     return l;
   }
 
@@ -1436,6 +1448,12 @@ struct neon_kernel<8> final : public kernel<-128, -127, false> {
   inline static uint8x8_t expand_(mask_repr_type m) noexcept {
     uint8x8_t mx{vcreate_u8(m)};
     return vtst_u8(mx, mx);
+  }
+
+  inline static uint8x8_t min_lru_(lru_repr_type l) noexcept {
+    l = vpmin_u8(l, l);
+    l = vpmin_u8(l, l);
+    return vpmin_u8(l, l);
   }
 };
 
@@ -1494,18 +1512,14 @@ struct neon_kernel<16> final : public kernel<-128, -127, false> {
   inline static state_t min(repr_type k) noexcept { return vminvq_s8(k); }
   inline static state_t max(repr_type k) noexcept { return vmaxvq_s8(k); }
 
-  inline static bool has_hash(repr_type k) noexcept { return is_hash(max(k)); }
-  inline static bool has_not_hash(repr_type k) noexcept { return is_not_hash(min(k)); }
+  inline static bool has_hash(repr_type k) noexcept { return neon_any(vcgezq_s8(k)); }
+  inline static bool has_not_hash(repr_type k) noexcept { return neon_any(vcltzq_s8(k)); }
 
-  inline static bool has(repr_type k, state_t s) noexcept {
-    return vmaxvq_u8(vceqq_s8(k, vdupq_n_s8(s))) != 0;
-  }
-  inline static bool has_not(repr_type k, state_t s) noexcept {
-    return vminvq_u8(vceqq_s8(k, vdupq_n_s8(s))) == 0;
-  }
+  inline static bool has(repr_type k, state_t s) noexcept { return neon_any(vceqq_s8(k, vdupq_n_s8(s))); }
+  inline static bool has_not(repr_type k, state_t s) noexcept { return !neon_all(vceqq_s8(k, vdupq_n_s8(s))); }
 
-  inline static bool has_empty(repr_type k) noexcept { return min(k) == empty; }
-  inline static bool has_not_empty(repr_type k) noexcept { return max(k) != empty; }
+  inline static bool has_empty(repr_type k) noexcept { return has(k, empty); }
+  inline static bool has_not_empty(repr_type k) noexcept { return has_not(k, empty); }
   inline static bool has_tombstone(repr_type k) noexcept { return has(k, tombstone); }
   inline static bool has_not_tombstone(repr_type k) noexcept { return has_not(k, tombstone); }
 
@@ -1546,8 +1560,8 @@ struct neon_kernel<16> final : public kernel<-128, -127, false> {
 
   inline static std::pair<lru_t, int_t> min_lru(lru_repr_type l) noexcept {
     lru_t lru{vminvq_u8(l)};
-    int_t idx{mask_type::next(mask_lru(l, lru))};
-    return {lru, idx};
+    mask_repr_type m{collapse_(vceqq_u8(l, vdupq_n_u8(lru)))};
+    return {lru, mask_type::next(m)};
   }
 
   inline static mask_repr_type mask_lru(lru_repr_type l, lru_t lru) noexcept {
@@ -1564,18 +1578,16 @@ struct neon_kernel<16> final : public kernel<-128, -127, false> {
 
   inline static lru_repr_type update_lru(lru_repr_type l, mask_repr_type n) noexcept {
     NVHM_ASSERT_(mask_type::has_next(n) && mask_type::next(n) < size, "n = ", render_mask<mask_type>(n));
-    n = mask_type::truncate(n);
-    uint8x16_t nx{expand_(n)};
+    uint8x16_t ix{vdupq_n_u8(static_cast<uint8_t>(mask_type::next(n)))};
 
-    // Mask slots if they need rescaling.
-    uint32x4_t r{vreinterpretq_u32_u8(vceqq_u8(l, vdupq_n_u8(max_lru)))};
-    r = vtstq_u32(r, vreinterpretq_u32_u8(nx));
-    r = vdupq_n_u32(vmaxvq_u32(r));
+    // Broadcast the value at n and compare to max_lru, which yields -1 on match.
+    int8x16_t r{vreinterpretq_s8_u8(vceqq_u8(vqtbl1q_u8(l, ix), vdupq_n_u8(max_lru)))};
 
     // Rescale and increment.
-    l = vshlq_u8(l, vreinterpretq_s8_u32(r));
-    l = vsubq_u8(l, nx);
-    return l;
+    l = vshlq_u8(l, r);
+
+    uint8x16_t lanes{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+    return vsubq_u8(l, vceqq_u8(lanes, ix));
   }
 
   inline static repr_type to_empty_if_lru_below(repr_type k, lru_repr_type l, lru_t t) noexcept {
@@ -1670,24 +1682,32 @@ struct neon_kernel<32> final : public kernel<-128, -127, false> {
   inline static state_t min(repr_type k) noexcept { return vminvq_s8(vminq_s8(k.val[0], k.val[1])); }
   inline static state_t max(repr_type k) noexcept { return vmaxvq_s8(vmaxq_s8(k.val[0], k.val[1])); }
 
-  inline static bool has_hash(repr_type k) noexcept { return is_hash(max(k)); }
-  inline static bool has_not_hash(repr_type k) noexcept { return is_not_hash(min(k)); }
+  inline static bool has_hash(repr_type k) noexcept {
+    return neon_any(vcgezq_s8(vandq_s8(k.val[0], k.val[1])));
+  }
+  inline static bool has_not_hash(repr_type k) noexcept {
+    return neon_any(vcltzq_s8(vorrq_s8(k.val[0], k.val[1])));
+  }
 
   inline static bool has(repr_type k, state_t s) noexcept {
-    int8x16_t t{vdupq_n_s8(s)};
-    uint8x16_t m0{vceqq_s8(k.val[0], t)};
-    uint8x16_t m1{vceqq_s8(k.val[1], t)};
-    return vmaxvq_u8(vmaxq_u8(m0, m1)) != 0;
+    const int8x16_t sx{vdupq_n_s8(s)};
+    uint8x16_t m0{vceqq_s8(k.val[0], sx)};
+    uint8x16_t m1{vceqq_s8(k.val[1], sx)};
+    return neon_any(vorrq_u8(m0, m1));
   }
   inline static bool has_not(repr_type k, state_t s) noexcept {
-    int8x16_t t{vdupq_n_s8(s)};
-    uint8x16_t m0{vceqq_s8(k.val[0], t)};
-    uint8x16_t m1{vceqq_s8(k.val[1], t)};
-    return vminvq_u8(vminq_u8(m0, m1)) == 0;
+    const int8x16_t sx{vdupq_n_s8(s)};
+    uint8x16_t m0{vceqq_s8(k.val[0], sx)};
+    uint8x16_t m1{vceqq_s8(k.val[1], sx)};
+    return !neon_all(vandq_u8(m0, m1));
   }
 
-  inline static bool has_empty(repr_type k) noexcept { return min(k) == empty; }
-  inline static bool has_not_empty(repr_type k) noexcept { return max(k) != empty; }
+  inline static bool has_empty(repr_type k) noexcept {
+    return neon_any(vceqq_s8(vminq_s8(k.val[0], k.val[1]), vdupq_n_s8(empty)));
+  }
+  inline static bool has_not_empty(repr_type k) noexcept {
+    return !neon_all(vceqq_s8(vmaxq_s8(k.val[0], k.val[1]), vdupq_n_s8(empty)));
+  }
   inline static bool has_tombstone(repr_type k) noexcept { return has(k, tombstone); }
   inline static bool has_not_tombstone(repr_type k) noexcept { return has_not(k, tombstone); }
 
@@ -1761,24 +1781,20 @@ struct neon_kernel<32> final : public kernel<-128, -127, false> {
 
   inline static lru_repr_type update_lru(lru_repr_type l, mask_repr_type n) noexcept {
     NVHM_ASSERT_(mask_type::has_next(n) && mask_type::next(n) < size, "n = ", render_mask<mask_type>(n));
-    n = mask_type::truncate(n);
-    uint8x16x2_t nx{expand_(n)};
+    uint8x16_t ix{vdupq_n_u8(static_cast<uint8_t>(mask_type::next(n)))};
 
-    // Mask slots if they need rescaling.
-    uint8x16_t max_lru_u8{vdupq_n_u8(max_lru)};
-    uint32x4_t r0{vreinterpretq_u32_u8(vceqq_u8(l.val[0], max_lru_u8))};
-    uint32x4_t r1{vreinterpretq_u32_u8(vceqq_u8(l.val[1], max_lru_u8))};
-    r0 = vtstq_u32(r0, vreinterpretq_u32_u8(nx.val[0]));
-    r1 = vtstq_u32(r1, vreinterpretq_u32_u8(nx.val[1]));
-    r0 = vorrq_u32(r0, r1);
-    r0 = vdupq_n_u32(vmaxvq_u32(r0));
+    // Broadcast the value at n and compare to max_lru, which yields -1 on match.
+    int8x16_t r{vreinterpretq_s8_u8(vceqq_u8(vqtbl2q_u8(l, ix), vdupq_n_u8(max_lru)))};
 
     // Rescale and increment.
-    l.val[0] = vshlq_u8(l.val[0], vreinterpretq_s8_u32(r0));
-    l.val[1] = vshlq_u8(l.val[1], vreinterpretq_s8_u32(r0));
-    l.val[0] = vsubq_u8(l.val[0], nx.val[0]);
-    l.val[1] = vsubq_u8(l.val[1], nx.val[1]);
-    return l;
+    l.val[0] = vshlq_u8(l.val[0], r);
+    l.val[1] = vshlq_u8(l.val[1], r);
+
+    uint8x16_t lanes{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+    return {
+      vsubq_u8(l.val[0], vceqq_u8(lanes, ix)),
+      vsubq_u8(l.val[1], vceqq_u8(lanes, vsubq_u8(ix, vdupq_n_u8(16))))
+    };
   }
 
   inline static repr_type to_empty_if_lru_below(repr_type k, lru_repr_type l, lru_t t) noexcept {
@@ -1910,34 +1926,54 @@ struct neon_kernel<64> final : public kernel<-128, -127, false> {
     ));
   }
 
-  inline static bool has_hash(repr_type k) noexcept { return is_hash(max(k)); }
-  inline static bool has_not_hash(repr_type k) noexcept { return is_not_hash(min(k)); }
+  inline static bool has_hash(repr_type k) noexcept {
+    return neon_any(vcgezq_s8(vandq_s8(
+      vandq_s8(k.val[0], k.val[1]),
+      vandq_s8(k.val[2], k.val[3])
+    )));
+  }
+  inline static bool has_not_hash(repr_type k) noexcept {
+    return neon_any(vcltzq_s8(vorrq_s8(
+      vorrq_s8(k.val[0], k.val[1]),
+      vorrq_s8(k.val[2], k.val[3])
+    )));
+  }
 
   inline static bool has(repr_type k, state_t s) noexcept {
-    int8x16_t sx{vdupq_n_s8(s)};
+    const int8x16_t sx{vdupq_n_s8(s)};
     uint8x16_t m0{vceqq_s8(k.val[0], sx)};
     uint8x16_t m1{vceqq_s8(k.val[1], sx)};
     uint8x16_t m2{vceqq_s8(k.val[2], sx)};
     uint8x16_t m3{vceqq_s8(k.val[3], sx)};
-    m0 = vmaxq_u8(m0, m1);
-    m2 = vmaxq_u8(m2, m3);
-    m0 = vmaxq_u8(m0, m2);
-    return vmaxvq_u8(m0) != 0;
+    return neon_any(vorrq_u8(
+      vorrq_u8(m0, m1),
+      vorrq_u8(m2, m3)
+    ));
   }
   inline static bool has_not(repr_type k, state_t s) noexcept {
-    int8x16_t sx{vdupq_n_s8(s)};
+    const int8x16_t sx{vdupq_n_s8(s)};
     uint8x16_t m0{vceqq_s8(k.val[0], sx)};
     uint8x16_t m1{vceqq_s8(k.val[1], sx)};
     uint8x16_t m2{vceqq_s8(k.val[2], sx)};
     uint8x16_t m3{vceqq_s8(k.val[3], sx)};
-    m0 = vminq_u8(m0, m1);
-    m2 = vminq_u8(m2, m3);
-    m0 = vminq_u8(m0, m2);
-    return vminvq_u8(m0) == 0;
+    return !neon_all(vandq_u8(
+      vandq_u8(m0, m1),
+      vandq_u8(m2, m3)
+    ));
   }
 
-  inline static bool has_empty(repr_type k) noexcept { return min(k) == empty; }
-  inline static bool has_not_empty(repr_type k) noexcept { return max(k) != empty; }
+  inline static bool has_empty(repr_type k) noexcept {
+    return neon_any(vceqq_s8(vminq_s8(
+      vminq_s8(k.val[0], k.val[1]),
+      vminq_s8(k.val[2], k.val[3])
+    ), vdupq_n_s8(empty)));
+  }
+  inline static bool has_not_empty(repr_type k) noexcept {
+    return !neon_all(vceqq_s8(vmaxq_s8(
+      vmaxq_s8(k.val[0], k.val[1]),
+      vmaxq_s8(k.val[2], k.val[3])
+    ), vdupq_n_s8(empty)));
+  }
   inline static bool has_tombstone(repr_type k) noexcept { return has(k, tombstone); }
   inline static bool has_not_tombstone(repr_type k) noexcept { return has_not(k, tombstone); }
 
@@ -2034,32 +2070,24 @@ struct neon_kernel<64> final : public kernel<-128, -127, false> {
 
   inline static lru_repr_type update_lru(lru_repr_type l, mask_repr_type n) noexcept {
     NVHM_ASSERT_(mask_type::has_next(n) && mask_type::next(n) < size, "n = ", render_mask<mask_type>(n));
-    n = mask_type::truncate(n);
-    uint8x16x4_t nx{expand_(n)};
+    uint8x16_t ix{vdupq_n_u8(static_cast<uint8_t>(mask_type::next(n)))};
 
-    // Mask slots if they need rescaling.
-    uint8x16_t max_lru_u8{vdupq_n_u8(max_lru)};
-    uint32x4_t r0{vreinterpretq_u32_u8(vceqq_u8(l.val[0], max_lru_u8))};
-    uint32x4_t r1{vreinterpretq_u32_u8(vceqq_u8(l.val[1], max_lru_u8))};
-    uint32x4_t r2{vreinterpretq_u32_u8(vceqq_u8(l.val[2], max_lru_u8))};
-    uint32x4_t r3{vreinterpretq_u32_u8(vceqq_u8(l.val[3], max_lru_u8))};
-    r0 = vtstq_u32(r0, vreinterpretq_u32_u8(nx.val[0]));
-    r1 = vtstq_u32(r1, vreinterpretq_u32_u8(nx.val[1]));
-    r2 = vtstq_u32(r2, vreinterpretq_u32_u8(nx.val[2]));
-    r3 = vtstq_u32(r3, vreinterpretq_u32_u8(nx.val[3]));
-    r0 = vorrq_u32(vorrq_u32(r0, r1), vorrq_u32(r2, r3));
-    r0 = vdupq_n_u32(vmaxvq_u32(r0));
+    // Broadcast the value at n and compare to max_lru, which yields -1 on match.
+    int8x16_t r{vreinterpretq_s8_u8(vceqq_u8(vqtbl4q_u8(l, ix), vdupq_n_u8(max_lru)))};
 
     // Rescale and increment.
-    l.val[0] = vshlq_u8(l.val[0], vreinterpretq_s8_u32(r0));
-    l.val[1] = vshlq_u8(l.val[1], vreinterpretq_s8_u32(r0));
-    l.val[2] = vshlq_u8(l.val[2], vreinterpretq_s8_u32(r0));
-    l.val[3] = vshlq_u8(l.val[3], vreinterpretq_s8_u32(r0));
-    l.val[0] = vsubq_u8(l.val[0], nx.val[0]);
-    l.val[1] = vsubq_u8(l.val[1], nx.val[1]);
-    l.val[2] = vsubq_u8(l.val[2], nx.val[2]);
-    l.val[3] = vsubq_u8(l.val[3], nx.val[3]);
-    return l;
+    l.val[0] = vshlq_u8(l.val[0], r);
+    l.val[1] = vshlq_u8(l.val[1], r);
+    l.val[2] = vshlq_u8(l.val[2], r);
+    l.val[3] = vshlq_u8(l.val[3], r);
+
+    uint8x16_t lanes{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+    return {
+      vsubq_u8(l.val[0], vceqq_u8(lanes, ix)),
+      vsubq_u8(l.val[1], vceqq_u8(lanes, vsubq_u8(ix, vdupq_n_u8(16)))),
+      vsubq_u8(l.val[2], vceqq_u8(lanes, vsubq_u8(ix, vdupq_n_u8(32)))),
+      vsubq_u8(l.val[3], vceqq_u8(lanes, vsubq_u8(ix, vdupq_n_u8(48))))
+    };
   }
 
   inline static repr_type to_empty_if_lru_below(repr_type k, lru_repr_type l, lru_t t) noexcept {
@@ -2205,11 +2233,11 @@ struct sve_kernel final : public kernel<-16, -15, false> {
     return svcmpne_s8(mask_type::full(), k0, k1);
   }
 
-  inline static bool has(repr_type k, state_t s) noexcept { return mask_type::has_next(mask(k, s)); }
-  inline static bool has_not(repr_type k, state_t s) noexcept { return mask_type::has_next(mask_not(k, s)); }
+  inline static bool has(repr_type k, state_t s) noexcept { return svptest_any(mask_type::full(), mask(k, s)); }
+  inline static bool has_not(repr_type k, state_t s) noexcept { return svptest_any(mask_type::full(), mask_not(k, s)); }
 
-  inline static bool has_hash(repr_type k) noexcept { return mask_type::has_next(mask_hash(k)); }
-  inline static bool has_not_hash(repr_type k) noexcept { return mask_type::has_next(mask_not_hash(k)); }
+  inline static bool has_hash(repr_type k) noexcept { return svptest_any(mask_type::full(), mask_hash(k)); }
+  inline static bool has_not_hash(repr_type k) noexcept { return svptest_any(mask_type::full(), mask_not_hash(k)); }
 
   inline static bool has_empty(repr_type k) noexcept { return has(k, empty); }
   inline static bool has_not_empty(repr_type k) noexcept { return has_not(k, empty); }
@@ -2267,13 +2295,14 @@ struct sve_kernel final : public kernel<-16, -15, false> {
   inline static lru_repr_type update_lru(lru_repr_type l, mask_repr_type n) noexcept {
     NVHM_ASSERT_(mask_type::has_next(n) && mask_type::next(n) < size, "n = ", render_mask<mask_type>(n));
 
-    // Mask slots if they need rescaling.
-    svbool_t r{svcmpeq_n_u8(n, l, max_lru)};
     n = mask_type::truncate(n);
-    r = svbrkn_b_z(n, r, mask_type::full());
+
+    // Subtract 254, clipping at 0, and then broadcast the value at n.
+    svuint8_t c{svqsub_n_u8(l, max_lru - 1)};
+    c = svclastb_u8(n, c, c);
 
     // Rescale and increment.
-    l = svlsr_n_u8_m(r, l, 1);
+    l = svlsr_u8_x(mask_type::full(), l, c);
     l = svadd_n_u8_m(n, l, 1);
 
     return l;

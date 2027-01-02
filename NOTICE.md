@@ -111,6 +111,12 @@ In part, this software is inspired by and may incorporate, combine, or recombine
   ```
   License text available at [https://github.com/martinus/better-faster-stronger-mixer/blob/master/LICENSE]().
 
+* **wyhash** by *Wang Yi* (The Unlicense).
+  ```
+  This is free and unencumbered software released into the public domain under The Unlicense (http://unlicense.org/)
+  ```
+  License text available at [https://github.com/wangyi-fudan/wyhash/blob/master/LICENSE]().
+
 
 # Binary dependencies
 nvHashMap itself only depends on the C/C++ standard libraries. However, building unit-tests and/or the benchmark tool additionally requires obtaining the following open-source software packages, which are linked as [git submodules](https://git-scm.com/docs/git-submodule) in the `third_party` directory for convenience.

@@ -44,7 +44,8 @@ class probe_seq : public self_aware<Self> {
   constexpr static bool is_bounded{max_length >= 0};
   constexpr static bool is_unbounded{max_length < 0};
 
-  constexpr probe_seq() : psl_{} {}
+  probe_seq() = delete;
+  constexpr probe_seq(raw_pos_t next) : next_{next}, psl_{} {}
 
   using base_type::self;
 
@@ -56,6 +57,8 @@ class probe_seq : public self_aware<Self> {
     }
   }
 
+  constexpr raw_pos_t next() const noexcept { return next_; }
+
   constexpr psl_t psl() const noexcept { return psl_; }
 
   constexpr self_type& operator+=(int_t n) noexcept {
@@ -65,7 +68,9 @@ class probe_seq : public self_aware<Self> {
     return *self();
   }
 
-  constexpr friend bool operator==(const probe_seq& lhs, const probe_seq& rhs) noexcept { return lhs.psl_ == rhs.psl_; }
+  constexpr friend bool operator==(const probe_seq& lhs, const probe_seq& rhs) noexcept {
+    return lhs.next_ == rhs.next_ && lhs.psl_ == rhs.psl_;
+  }
   constexpr friend bool operator!=(const probe_seq& lhs, const probe_seq& rhs) noexcept { return !(lhs == rhs); }
 
   constexpr friend self_type operator+(self_type seq, int_t n) noexcept {
@@ -74,167 +79,116 @@ class probe_seq : public self_aware<Self> {
   }
 
   constexpr friend void swap(probe_seq& lhs, probe_seq& rhs) noexcept {
+    std::swap(lhs.next_, rhs.next_);
     std::swap(lhs.psl_, rhs.psl_);
   }
 
  protected:
+  raw_pos_t next_;
   psl_t psl_;
 };
 
-template <typename Self, psl_t MaxLength>
-class unaligned_probe_seq : public probe_seq<Self, 0, MaxLength> {
+template <int_t Alignment, psl_t MaxLength = inf_psl>
+class linear_seq : public probe_seq<linear_seq<Alignment, MaxLength>, Alignment, MaxLength> {
  public:
-  using base_type = probe_seq<Self, 0, MaxLength>;
-
-  unaligned_probe_seq() = delete;
-  constexpr unaligned_probe_seq(raw_pos_t pos) : base_{pos} {
-    NVHM_ASSERT_(pos >= 0, "pos = ", pos);
-  }
-
-  constexpr raw_pos_t base() const noexcept { return base_; }
-
-  constexpr friend bool operator==(const unaligned_probe_seq& lhs, const unaligned_probe_seq& rhs) noexcept {
-    return static_cast<const base_type&>(lhs) == static_cast<const base_type&>(rhs) &&
-      lhs.base_ == rhs.base_;
-  }
-  constexpr friend bool operator!=(const unaligned_probe_seq& lhs, const unaligned_probe_seq& rhs) noexcept { return !(lhs == rhs); }
-
-  constexpr friend void swap(unaligned_probe_seq& lhs, unaligned_probe_seq& rhs) noexcept {
-    swap(static_cast<base_type&>(lhs), static_cast<base_type&>(rhs));
-
-    std::swap(lhs.base_, rhs.base_);
-  }
-
- protected:
-  raw_pos_t base_;
-};
-
-template <typename Self, int_t Alignment, psl_t MaxLength>
-class aligned_probe_seq : public probe_seq<Self, Alignment, MaxLength> {
- public:
-  using base_type = probe_seq<Self, Alignment, MaxLength>;
+  using base_type = probe_seq<linear_seq, Alignment, MaxLength>;
+  using self_type = typename base_type::self_type;
 
   using base_type::alignment;
-
-  aligned_probe_seq() = delete;
-  constexpr aligned_probe_seq(raw_pos_t pos) {
-    std::tie(base_, shift_) = splice_pos<alignment>(pos);
-  }
-
-  constexpr raw_pos_t base() const noexcept { return base_; }
-  constexpr int_t shift() const noexcept { return shift_; }
-
-  constexpr friend bool operator==(const aligned_probe_seq& lhs, const aligned_probe_seq& rhs) noexcept {
-    return static_cast<const base_type&>(lhs) == static_cast<const base_type&>(rhs) &&
-      lhs.base_ == rhs.base_ &&
-      lhs.shift_ == rhs.shift_;
-  }
-  constexpr friend bool operator!=(const aligned_probe_seq& lhs, const aligned_probe_seq& rhs) noexcept { return !(lhs == rhs); }
-
-  constexpr friend void swap(aligned_probe_seq& lhs, aligned_probe_seq& rhs) noexcept {
-    swap(static_cast<base_type&>(lhs), static_cast<base_type&>(rhs));
-
-    std::swap(lhs.base_, rhs.base_);
-    std::swap(lhs.shift_, rhs.shift_);
-  }
-
- protected:
-  raw_pos_t base_;
-  int_t shift_;
-};
-
-template <int_t Alignment, psl_t MaxLength = inf_psl>
-class linear_seq : public aligned_probe_seq<linear_seq<Alignment, MaxLength>, Alignment, MaxLength> {
- public:
-  using base_type = aligned_probe_seq<linear_seq, Alignment, MaxLength>;
-
   using base_type::alignment_mask;
 
   linear_seq() = delete;
-  constexpr linear_seq(raw_pos_t pos) : base_type(pos) {}
-
-  constexpr raw_pos_t next() const noexcept {
-    psl_t psl{psl_};
-    raw_pos_t maj{align_pos<~alignment_mask>(psl)};
-    raw_pos_t min{align_pos<alignment_mask>(psl + shift_)};
-    return base_ + maj + min;
-  }
-
- protected:
-  using base_type::psl_;
-  using base_type::base_;
-  using base_type::shift_;
-};
-
-template <psl_t MaxLength>
-class linear_seq<0, MaxLength> : public unaligned_probe_seq<linear_seq<0, MaxLength>, MaxLength> {
- public:
-  using base_type = unaligned_probe_seq<linear_seq, MaxLength>;
-
-  linear_seq() = delete;
-  constexpr linear_seq(raw_pos_t pos) : base_type(pos) {}
-
-  constexpr raw_pos_t next() const noexcept { return base_ + psl_; }
-
- protected:
-  using base_type::psl_;
-  using base_type::base_;
-};
-
-template <int_t Alignment, psl_t MaxLength = inf_psl>
-class quadratic_seq : public aligned_probe_seq<quadratic_seq<Alignment, MaxLength>, Alignment, MaxLength> {
- public:
-  using base_type = aligned_probe_seq<quadratic_seq, Alignment, MaxLength>;
-  using self_type = typename base_type::self_type;
-
-  using base_type::alignment_mask;
-
-  quadratic_seq() = delete;
-  constexpr quadratic_seq(raw_pos_t pos) : base_type(pos) {}
+  constexpr linear_seq(raw_pos_t next) : base_type(next) {}
 
   using base_type::self;
 
-  constexpr raw_pos_t next() const noexcept {
-    return base_ + align_pos<alignment_mask>(psl_ + shift_);
-  }
-
   constexpr self_type& operator+=(int_t n) noexcept {
     base_type::operator+=(n);
-    psl_t psl{psl_};
-    base_ += align_pos<alignment_mask>(psl) ? 0 : psl;
+
+    const auto [pos, off]{splice_pos<alignment>(next_)};
+    next_ = pos + align_pos<alignment_mask>(off + n);
+    next_ += align_pos<~alignment_mask>(psl_) - align_pos<~alignment_mask>(psl_ - n);
 
     return *self();
   }
 
  protected:
+  using base_type::next_;
   using base_type::psl_;
-  using base_type::base_;
-  using base_type::shift_;
 };
 
 template <psl_t MaxLength>
-class quadratic_seq<0, MaxLength> : public unaligned_probe_seq<quadratic_seq<0, MaxLength>, MaxLength> {
+class linear_seq<0, MaxLength> : public probe_seq<linear_seq<0, MaxLength>, 0, MaxLength> {
  public:
-  using base_type = unaligned_probe_seq<quadratic_seq, MaxLength>;
+  using base_type = probe_seq<linear_seq, 0, MaxLength>;
   using self_type = typename base_type::self_type;
 
-  quadratic_seq() = delete;
-  constexpr quadratic_seq(raw_pos_t pos) : base_type(pos) {}
+  linear_seq() = delete;
+  constexpr linear_seq(raw_pos_t next) : base_type(next) {}
 
   using base_type::self;
 
-  constexpr raw_pos_t next() const noexcept { return base_; }
-
   constexpr self_type& operator+=(int_t n) noexcept {
     base_type::operator+=(n);
-    base_ += psl_;
+    next_ += n;
 
     return *self();
   }
 
  protected:
+  using base_type::next_;
+};
+
+template <int_t Alignment, psl_t MaxLength = inf_psl>
+class quadratic_seq : public probe_seq<quadratic_seq<Alignment, MaxLength>, Alignment, MaxLength> {
+ public:
+  using base_type = probe_seq<quadratic_seq, Alignment, MaxLength>;
+  using self_type = typename base_type::self_type;
+
+  using base_type::alignment;
+  using base_type::alignment_mask;
+
+  quadratic_seq() = delete;
+  constexpr quadratic_seq(raw_pos_t next) : base_type(next) {}
+
+  using base_type::self;
+
+  constexpr self_type& operator+=(int_t n) noexcept {
+    base_type::operator+=(n);
+    
+    const auto [pos, off]{splice_pos<alignment>(next_)};
+    next_ = pos + align_pos<alignment_mask>(off + n);
+    next_ += align_pos<alignment_mask>(psl_) ? 0 : psl_;
+
+    return *self();
+  }
+
+ protected:
+  using base_type::next_;
   using base_type::psl_;
-  using base_type::base_;
+};
+
+template <psl_t MaxLength>
+class quadratic_seq<0, MaxLength> : public probe_seq<quadratic_seq<0, MaxLength>, 0, MaxLength> {
+ public:
+  using base_type = probe_seq<quadratic_seq, 0, MaxLength>;
+  using self_type = typename base_type::self_type;
+
+  quadratic_seq() = delete;
+  constexpr quadratic_seq(raw_pos_t next) : base_type(next) {}
+
+  using base_type::self;
+
+  constexpr self_type& operator+=(int_t n) noexcept {
+    base_type::operator+=(n);
+    next_ += psl_;
+
+    return *self();
+  }
+
+ protected:
+  using base_type::next_;
+  using base_type::psl_;
 };
 
 using default_seq_t = quadratic_seq<cache_line_size, inf_psl>;

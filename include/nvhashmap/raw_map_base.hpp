@@ -960,7 +960,7 @@ class raw_map_base : public container<Self> {
   constexpr bool is_empty() const noexcept { return capacity() == self()->num_not_hash_slots(); }
   /**
    * By definition, a dynamic map cannot never be full. It will just grow. Hence,
-   * this for such maps, this returns `true`, if the very next `insert` operation
+   * for such maps, this returns `true`, if the very next `insert` operation
    * would cause the map to grow.
    *
    * @return True, if the data structure has no free space left.
@@ -1429,9 +1429,9 @@ class raw_map_base : public container<Self> {
 
  protected:
   conf_type conf_;
-  bitmask_t bucket_mask_;
   unique_ptr_t<value_type[], allocator_type> values_;
   unique_ptr_t<std::byte[], allocator_type> blobs_;
+  bitmask_t bucket_mask_;
 
   constexpr raw_pos_t alloc_(raw_pos_t end) {
     NVHM_ASSERT_(has_single_bit(end) && end >= conf_.min_capacity(), "new_capacity = ", end, ", min_capacity = ", conf_.min_capacity());

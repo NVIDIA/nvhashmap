@@ -242,6 +242,7 @@ class cache : public swiss_map_base<
 
     auto [off, idx]{splice_pos<kernel_size>(pos)};
     NVHM_ASSERT_(seq.has_next() && align_pos(seq.next(), bucket_mask) == off);
+    off = align_pos(seq.next(), bucket_mask);  // Same value, but does not depend on the previous search.
     NVHM_ASSERT_(seq.psl() < end, "Should not happen! (psl = ", seq.psl(), ", capacity = ", end, ')');
 
     auto k{kernel_type::load(&states[off * 2])};
@@ -351,6 +352,7 @@ class cache : public swiss_map_base<
     // Is the key present in this bucket?
     for (auto m{kernel_type::mask(k, s)}; mask_type::has_next(m); m = mask_type::step(m)) {
       const raw_pos_t pos{mask_type::next(m, off)};
+      NVHM_ENSURE_(pos >= 0);
       if (NVHM_UNLIKELY_(keys[pos] != key)) continue;
 
       auto l{kernel_type::load_lru(&lrus[off * 2])};
@@ -384,6 +386,7 @@ class cache : public swiss_map_base<
 
     auto [off, idx]{splice_pos<kernel_size>(pos)};
     NVHM_ASSERT_(seq.has_next() && align_pos(seq.next(), bucket_mask) == off);
+    off = align_pos(seq.next(), bucket_mask);  // Same value, but does not depend on the previous search.
     NVHM_ASSERT_(seq.psl() < capacity(), "Should not happen! (psl = ", seq.psl(), ", capacity = ", capacity(), ')');
 
     const auto k{kernel_type::load(&states[off * 2])};
@@ -545,6 +548,8 @@ class cache : public swiss_map_base<
       }
     }
 
+    auto l{kernel_type::load_lru(&lrus[off * 2])};
+
     // Have slot available?
     auto m{kernel_type::mask_not_hash(k)};
 
@@ -552,17 +557,20 @@ class cache : public swiss_map_base<
     if (NVHM_LIKELY_(mask_type::has_next(m))) {
       op = insert_op_t::insert;
     } else {
-      m = kernel_type::mask_min_lru(kernel_type::load_lru(&lrus[off * 2]));
+      m = kernel_type::mask_min_lru(l);
       op = insert_op_t::replace;
     }
-    int_t idx{mask_type::next(m)};
+    const int_t idx{mask_type::next(m)};
 
     const raw_pos_t pos{off + idx};
     keys[pos] = std::forward<K>(key);
     states[off * 2 + idx] = s;
-    lrus[off * 2 + idx] = default_lru;
+    l = kernel_type::update_lru(l, m);
+    kernel_type::store_lru(l, &lrus[off * 2]);
 
-    num_empty_ -= (op == insert_op_t::insert);
+    if (NVHM_LIKELY_(op == insert_op_t::insert)) {
+      --num_empty_;
+    }
     NVHM_ASSERT_(check_integrity_());
 
     return {pos, op, std::move(seq)};
@@ -592,7 +600,7 @@ class cache : public swiss_map_base<
 
     for (raw_pos_t off{}; off < end; off += kernel_size) {
       std::fill_n(&states[off * 2], kernel_size, kernel_type::empty);
-      std::fill_n(&lrus[off * 2], kernel_size, max_lru);
+      std::fill_n(&lrus[off * 2], kernel_size, default_lru);
     }
     num_empty_ = end;
     NVHM_ASSERT_(check_integrity_());
@@ -643,6 +651,11 @@ class cache : public swiss_map_base<
     state_t* const __restrict states{states_()};
     lru_t* const __restrict lrus{lrus_()};
 
+    using count_t = std::conditional_t<kernel_size <= std::numeric_limits<int8_t>::max(), int8_t, int16_t>;
+    const auto counts_ptr{make_unique<count_t, allocator_type>(end / kernel_size)};
+    count_t* const __restrict counts{counts_ptr.get()};
+    std::fill_n(counts, end / kernel_size, count_t{});
+
     int_t num_insert{};
     for (raw_pos_t old_off{}; old_off < old_end; old_off += kernel_size) {
       const auto k_old{kernel_type::load(&old_states[old_off * 2])};
@@ -659,18 +672,16 @@ class cache : public swiss_map_base<
         const raw_pos_t new_off{align_pos(seq.next(), bucket_mask)};
 
         // Have slot available?
-        const auto k_new{kernel_type::load(&states[new_off * 2])};
-        auto m_new{kernel_type::mask_not_hash(k_new)};
+        count_t& __restrict count{counts[new_off / kernel_size]};
 
-        lru_t new_lru;
         int_t new_idx;
-        if (NVHM_LIKELY_(mask_type::has_next(m_new))) {
-          new_idx = mask_type::next(m_new);
-          new_lru = lrus[new_off * 2 + new_idx];
+        if (NVHM_LIKELY_(count < kernel_size)) {
+          new_idx = count++;
           ++num_insert;
         } else {
           const auto l_new{kernel_type::load_lru(&lrus[new_off * 2])};
 
+          lru_t new_lru;
           std::tie(new_lru, new_idx) = kernel_type::min_lru(l_new);
           if (NVHM_LIKELY_(old_lru < new_lru)) {
             continue;

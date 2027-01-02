@@ -21,6 +21,7 @@
 #include <nvhashmap/map.hpp>
 #include <numeric>
 #include <nvhashmap/cache.hpp>
+#include <random>
 #include <set>
 
 using namespace nvhm;
@@ -199,6 +200,42 @@ void test_insert() {
   // Ensure all keys still exist.
   for (int_t i{}; i < num_keys; ++i) {
     EXPECT_NE(map.find(keys[i]), npos) << "keys[" << i << "] = " << keys[i] << " found at " << map.find(keys[i]);
+  }
+}
+
+template <typename Key, typename Kernel, typename ProbeSeq>
+void test_insert_at_limit() {
+  using set_t = set<Key, flags_t::none, Kernel, ProbeSeq>;
+  using conf_t = typename set_t::conf_type;
+  using key_t = typename set_t::key_type;
+
+  constexpr int_t num_keys{1000};
+  key_t keys[num_keys];
+  make_key_sequence<key_t>(1337, keys);
+
+  set_t set(conf_t{}.set_capacity(0));
+  int_t n{};
+  while (!set.is_full()) {
+    ASSERT_LT(n, num_keys);
+    set.insert(keys[n++]);
+  }
+
+  // Existing keys do not need an empty slot. Hence, they must not grow the set.
+  const int_t capacity{set.capacity()};
+  for (int_t i{}; i < n; ++i) {
+    EXPECT_EQ(set.insert(keys[i]).second, insert_op_t::found);
+  }
+  EXPECT_EQ(set.capacity(), capacity);
+  EXPECT_EQ(set.size(), n);
+
+  // New keys do.
+  EXPECT_EQ(set.insert(keys[n++]).second, insert_op_t::insert);
+  EXPECT_GT(set.capacity(), capacity);
+
+  EXPECT_EQ(set.insert_range(std::begin(keys) + n, std::end(keys)), num_keys - n);
+  EXPECT_EQ(set.size(), num_keys);
+  for (const key_t& key : keys) {
+    EXPECT_TRUE(set.contains(key));
   }
 }
 
@@ -606,6 +643,40 @@ void test_erase_auto_scrub() {
 }
 
 template <typename Key, typename Kernel>
+void test_scrub() {
+  using set_t = set<Key, flags_t::none, Kernel>;
+  using conf_t = typename set_t::conf_type;
+  using key_t = typename set_t::key_type;
+
+  constexpr int_t num_keys{180};
+  key_t keys[num_keys];
+  make_key_sequence<key_t>(1337, keys);
+  bool present[num_keys]{};
+
+  set_t set(conf_t{}.set_capacity(128));
+  std::mt19937 rng{63};
+
+  // Randomly insert and erase keys. Scrubbing must neither lose nor resurrect any of them.
+  for (int_t i{}; i < 250; ++i) {
+    for (int_t j{}; j < 3; ++j) {
+      const auto k{rng() % num_keys};
+      if (present[k]) {
+        EXPECT_TRUE(set.erase(keys[k]));
+      } else {
+        set.insert(keys[k]);
+      }
+      present[k] = !present[k];
+    }
+    set.scrub();
+
+    EXPECT_EQ(set.size(), std::count(std::begin(present), std::end(present), true));
+    for (int_t k{}; k < num_keys; ++k) {
+      ASSERT_EQ(set.contains(keys[k]), present[k]) << "i = " << i << ", k = " << k;
+    }
+  }
+}
+
+template <typename Key, typename Kernel>
 void test_erase_auto_reclaim() {
   using set_t = set<Key, flags_t::none, Kernel>;
   using conf_t = typename set_t::conf_type;
@@ -683,6 +754,37 @@ void test_mulitmap_insert() {
   
   EXPECT_EQ(set.insert_range(std::begin(keys), std::end(keys)), num_keys);
   EXPECT_EQ(set.size(), num_keys * 2);
+}
+
+template <typename Key, typename Kernel>
+void test_mulitmap_insert_reclaim() {
+  using set_t = set<Key, flags_t::duplicates, Kernel>;
+  using conf_t = typename set_t::conf_type;
+  using key_t = typename set_t::key_type;
+
+  key_t keys[1];
+  make_key_sequence<key_t>(1337, keys);
+  const key_t& key{keys[0]};
+
+  // Fill the first two buckets of the probe sequence, such that erasing the first copy leaves a tombstone.
+  constexpr int_t num_copies{2 * set_t::kernel_size + 1};
+  set_t set(conf_t{}.set_capacity(8 * set_t::kernel_size));
+  for (int_t i{}; i < num_copies; ++i) {
+    set.insert(key);
+  }
+  EXPECT_TRUE(set.erase(key));
+  EXPECT_EQ(set.num_tombstone_slots(), 1);
+
+  // The returned position and probe sequence must match, so that we can find all other copies from there.
+  auto [pos, op, seq]{set.insert_ex(key)};
+  EXPECT_EQ(op, insert_op_t::insert);
+  EXPECT_EQ(set.num_tombstone_slots(), 0);
+
+  int_t n{};
+  for (; pos != npos; ++n) {
+    std::tie(pos, seq) = set.update_next(std::move(pos), seq, key);
+  }
+  EXPECT_EQ(n, num_copies);
 }
 
 template <typename Key, typename Kernel>
@@ -959,6 +1061,8 @@ void test_mulitmap_erase() {
   TEST(test_set_conf, _X_##_##_Y_) { test_conf<_Y_, _X_>(); }\
   TEST(test_init, _X_##_##_Y_) { test_init<_Y_, _X_>(); }\
   TEST(test_insert, _X_##_##_Y_) { test_insert<_Y_, _X_>(); }\
+  TEST(test_insert_at_limit, _X_##_##_Y_) { test_insert_at_limit<_Y_, _X_, default_seq_t>(); }\
+  TEST(test_insert_at_limit_bounded, _X_##_##_Y_) { test_insert_at_limit<_Y_, _X_, quadratic_seq<cache_line_size, 2 * cache_line_size>>(); }\
   TEST(test_set_iterators, _X_##_##_Y_) { test_iterators<_Y_, _X_>(); }\
   TEST(test_map_iterators, _X_##_##_Y_) { test_map_iterators<_Y_, _X_>(); }\
   TEST(test_set_copy_move_compare, _X_##_##_Y_) { test_copy_move_compare<_Y_, _X_>(); }\
@@ -966,9 +1070,11 @@ void test_mulitmap_erase() {
   TEST(test_erase, _X_##_##_Y_) { test_erase<_Y_, _X_>(); }\
   TEST(test_erase_auto_shrink, _X_##_##_Y_) { test_erase_auto_shrink<_Y_, _X_>(); }\
   TEST(test_erase_auto_scrub, _X_##_##_Y_) { test_erase_auto_scrub<_Y_, _X_>(); }\
+  TEST(test_scrub, _X_##_##_Y_) { test_scrub<_Y_, _X_>(); }\
   TEST(test_erase_auto_reclaim, _X_##_##_Y_) { test_erase_auto_reclaim<_Y_, _X_>(); }\
   TEST(test_no_mulitmap_insert, _X_##_##_Y_) { test_no_mulitmap_insert<_Y_, _X_>(); }\
   TEST(test_mulitmap_insert, _X_##_##_Y_) { test_mulitmap_insert<_Y_, _X_>(); }\
+  TEST(test_mulitmap_insert_reclaim, _X_##_##_Y_) { test_mulitmap_insert_reclaim<_Y_, _X_>(); }\
   TEST(test_mulitmap_find, _X_##_##_Y_) { test_mulitmap_find<_Y_, _X_>(); }\
   TEST(test_mulitmap_erase, _X_##_##_Y_) { test_mulitmap_erase<_Y_, _X_>(); }
 
